@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.2](https://github.com/PauloDevelo/opencode-completion-gate/compare/v2.2.1...v2.2.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ado-pr:** fail fast on a finished failing build ([#22](https://github.com/PauloDevelo/opencode-completion-gate/issues/22)) ([d4fdf9f](https://github.com/PauloDevelo/opencode-completion-gate/commit/d4fdf9f06e0be9084be311a719078bd88416a3e7))
+
 ## [2.2.1](https://github.com/PauloDevelo/opencode-completion-gate/compare/v2.2.0...v2.2.1) (2026-11-24)
 
 
