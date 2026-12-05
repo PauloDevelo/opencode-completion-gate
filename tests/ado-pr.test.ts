@@ -609,6 +609,69 @@ describe('runAdoPrAssertion', () => {
     expect(policyCalls).toBe(2);
     expect(downloads).toBe(0);
   });
+
+  it('fails on the first poll when a failed build is masked by a queued Status policy', async () => {
+    // Live shape from PR !65427: Build policy rejected (build 431815), SonarQube Status
+    // still queued. Before the fix the assertion silently polled for the full timeout.
+    const liveShape = JSON.stringify([
+      {
+        configuration: { isBlocking: true, type: { displayName: 'Require a merge strategy' } },
+        status: 'approved',
+      },
+      {
+        configuration: {
+          isBlocking: true,
+          type: { displayName: 'Build' },
+          settings: { displayName: 'Aquadvanced.Weather-CI' },
+        },
+        status: 'rejected',
+        context: {
+          buildId: 431815,
+          buildDefinitionName: 'Aquadvanced.Weather-CI',
+          buildIsNotCurrent: false,
+          buildOutputPreview: {
+            jobName: 'Build',
+            taskName: 'Run Unit tests',
+            errors: [{ message: "Error: The process '/usr/bin/dotnet' failed with exit code 1" }],
+          },
+        },
+      },
+      {
+        configuration: { isBlocking: true, type: { displayName: 'Status' } },
+        status: 'queued',
+        context: { latestStatusId: null },
+      },
+    ]);
+    let policyCalls = 0;
+    let downloads = 0;
+    const shell: ShellFn = async (args) => {
+      const key = args.join(' ');
+      if (args[0] === 'git') return 'feat/test\n';
+      if (key.includes('repos pr list')) return PR_WITH_PROJECT;
+      if (key.includes('repos pr policy')) {
+        policyCalls += 1;
+        return liveShape;
+      }
+      throw new Error(`unexpected shell call: ${key}`);
+    };
+    let t = 1000;
+    const r = await runAdoPrAssertion(a, 'C:/proj', shell, {
+      sleep: async () => {
+        throw new Error('must not poll again once the build is terminally red');
+      },
+      now: () => (t += 6_000),
+      buildLogArtifact: async (_project, buildId) => {
+        downloads += 1;
+        return { buildId, error: 'not downloaded in test' };
+      },
+    });
+    expect(r.passed).toBe(false);
+    expect(policyCalls).toBe(1);
+    expect(downloads).toBe(1);
+    expect(r.evidence).toContain('terminal policy failure');
+    expect(r.evidence).toContain('Build: rejected');
+    expect(r.evidence).toContain("The process '/usr/bin/dotnet' failed with exit code 1");
+  });
 });
 
 describe('requiredPoliciesGreen ignoreHumanPolicies', () => {
@@ -710,6 +773,33 @@ describe('requiredPoliciesGreen while a policy is still settling', () => {
       green: false,
       retryable: false,
     });
+  });
+
+  it('fails fast when the Build already failed and only a Status policy is queued', () => {
+    // Live shape from PR !65427: the Build policy is rejected (build 431815 finished),
+    // while the SonarQube Status policy is still queued. Waiting cannot turn a finished
+    // failing build green, so the rejection must surface on this poll.
+    const r = requiredPoliciesGreen(
+      JSON.stringify([buildPolicy('rejected'), statusPolicy('queued')])
+    );
+    expect(r.green).toBe(false);
+    expect(r.retryable).toBe(false);
+    expect(r.detail).toContain('Build: rejected');
+    expect(r.detail).toContain('failing build is terminal');
+  });
+
+  it('keeps retrying when the rejected build evaluation is for an older commit', () => {
+    const r = requiredPoliciesGreen(
+      JSON.stringify([
+        {
+          configuration: { isBlocking: true, type: { displayName: 'Build' } },
+          status: 'rejected',
+          context: { buildId: 431815, buildIsNotCurrent: true },
+        },
+        statusPolicy('queued'),
+      ])
+    );
+    expect(r).toMatchObject({ green: false, retryable: true });
   });
 
   it('keeps human-review policies retryable when they are not ignored', () => {

@@ -124,6 +124,12 @@ export interface PolicyEvaluationMinimal {
   context?: {
     buildId?: number | string | null;
     buildDefinitionName?: string;
+    /**
+     * `true` when the build attached to this evaluation is not for the PR's current
+     * merge commit: the status is then a leftover from an older iteration and must not
+     * be treated as a terminal verdict.
+     */
+    buildIsNotCurrent?: boolean | null;
     buildOutputPreview?: {
       jobName?: string;
       taskName?: string;
