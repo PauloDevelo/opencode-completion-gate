@@ -236,19 +236,34 @@ export function requiredPoliciesGreen(
       .map((e) => `${e.configuration?.type?.displayName ?? 'policy'}: ${String(e.status ?? '?')}`)
       .join('; ');
     const skipped = ignored.length > 0 ? ` (${ignored.length} human policy(ies) ignored)` : '';
-    // A policy that is still queued/running means the PR's policy set is in flux: another
-    // rejection can be a stale evaluation left over from the previous build or analysis (e.g. a
-    // blocking SonarQube "Status" policy with invalidateOnSourceUpdate=false still showing the
-    // previous analysis's rejection while the new CI build runs). Poll until nothing is in
-    // progress, then judge terminality on the settled evaluations.
-    const stillSettling = bad.some((e) =>
+    // A policy still queued/running can make another rejection stale: a blocking
+    // SonarQube "Status" policy with invalidateOnSourceUpdate=false can still show the
+    // previous analysis's rejection while the new CI build runs. That reasoning only
+    // holds while the build is the thing still running. A Build policy that already
+    // finished red is a terminal verdict for this iteration and no queued sibling can
+    // turn it green; suppressing it here hid a failed build behind a queued SonarQube
+    // status until the poll timeout (incident on PR !65427).
+    const inProgress = bad.filter((e) =>
       IN_PROGRESS_POLICY_STATUSES.has(String(e.status ?? '').toLowerCase())
     );
+    const terminalBuildFailure = bad.some(
+      (e) =>
+        isBuildPolicy(e) &&
+        !IN_PROGRESS_POLICY_STATUSES.has(String(e.status ?? '').toLowerCase()) &&
+        e.context?.buildIsNotCurrent !== true
+    );
+    const stillSettling = inProgress.length > 0 && !terminalBuildFailure;
     const onlyHumanRemaining = bad.every(isHumanReviewPolicy);
+    const waitingFor =
+      terminalBuildFailure && inProgress.length > 0
+        ? ` — failing build is terminal, not waiting for ${inProgress
+            .map((e) => String(e.configuration?.type?.displayName ?? 'policy'))
+            .join(', ')}`
+        : '';
     return {
       green: false,
-      retryable: stillSettling || onlyHumanRemaining,
-      detail: `PR policies not green — ${names}${skipped}`,
+      retryable: stillSettling || (!terminalBuildFailure && onlyHumanRemaining),
+      detail: `PR policies not green — ${names}${skipped}${waitingFor}`,
       evaluated,
       // A red required policy already fails the assertion: the missing-build
       // cross-check is only for the "everything green but no build policy" shape.
@@ -535,7 +550,9 @@ export async function runAdoPrAssertion(
     opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = opts.now ?? (() => Date.now());
   const intervalMs = Math.max(5, a.pollIntervalSeconds) * 1000;
-  const deadline = now() + Math.max(1, a.pollTimeoutMinutes) * 60_000;
+  const startedAt = now();
+  const deadline = startedAt + Math.max(1, a.pollTimeoutMinutes) * 60_000;
+  let polls = 0;
   let branch: string;
   try {
     branch = (await shell(['git', '-C', cwd, 'branch', '--show-current'], cwd, 10_000)).trim();
@@ -581,6 +598,14 @@ export async function runAdoPrAssertion(
       const g = requiredPoliciesGreen(policyJson, {
         ignoreHumanPolicies: a.ignoreHumanPolicies === true,
       });
+      polls += 1;
+      // Without a per-iteration record an hour of polling is indistinguishable from a dead
+      // process in gate-diag.log (incident on PR !65427: a failed build looked like silence).
+      // Log the poll index rather than reading the clock again: `now` is injectable and an
+      // extra call per iteration would perturb the deadline arithmetic tests rely on.
+      logDiag(
+        `ado-pr: PR !${pr.prId} poll ${polls} (every ${a.pollIntervalSeconds}s, timeout ${a.pollTimeoutMinutes}min) — ${g.detail}`
+      );
       let lastDetail = g.detail;
       if (g.green) {
         // A silent pass is unexplainable after the fact: record which policies were
